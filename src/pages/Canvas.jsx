@@ -3505,6 +3505,23 @@ export default function Canvas() {
 
     // ── UNDO ─────────────────────────────────────────────────────────────────
     function undoLast() {
+      // A rectangle/polygon still showing its move/resize handles hasn't
+      // been baked into liveHlCanvas yet (see bakeActiveRect/bakePolygon) —
+      // discard it first, same "picked the wrong tool, back to blank"
+      // behavior Undo already gives Count/LF/Text below, rather than
+      // falling through to undo whatever was already committed before it.
+      if (activeRect) {
+        activeRect = null; rectHandle = null
+        drawActiveRectPreview()
+        redrawAll(); updateSF(); updateUnsaved(checkHasLiveContent())
+        return
+      }
+      if (activePoly) {
+        activePoly = null; polyDragMode = null; polyVertexIdx = null
+        drawActivePolyPreview()
+        redrawAll(); updateSF(); updateUnsaved(checkHasLiveContent())
+        return
+      }
       // Count tool: pop last marker directly (count placement doesn't push to undoStack)
       if (tool === 'count' && liveCountMarkers.length > 0) {
         liveCountMarkers.pop()
