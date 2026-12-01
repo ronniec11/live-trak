@@ -4795,6 +4795,17 @@ export default function Canvas() {
         liveHlCtx.clearRect(0, 0, liveHlCanvas.width, liveHlCanvas.height)
         livePenCtx.clearRect(0, 0, livePenCanvas.width, livePenCanvas.height)
         liveCountMarkers = []; liveLFLines = []; liveTextLabels = []; undoStack = []
+        // A rectangle/polygon still showing its move/resize handles hasn't
+        // been baked into liveHlCanvas yet (see bakeActiveRect/bakePolygon)
+        // — it lived in this separate state, so Clear used to leave it on
+        // screen untouched until you clicked off it first (which bakes it
+        // onto the canvas) and pressed Clear a second time. Discarding it
+        // here instead of baking it means picking the wrong tool and
+        // starting a shape by mistake is a single Clear away from a clean
+        // slate, not two actions.
+        activeRect = null; rectHandle = null
+        activePoly = null; polyDragMode = null; polyVertexIdx = null
+        drawActiveRectPreview(); drawActivePolyPreview()
         redrawAll(); updateSF(); updateUnsaved(false)
         try { localStorage.removeItem(`draft_${pageId}`) } catch {}
       })
