@@ -6563,6 +6563,102 @@ export default function Canvas() {
     // level), falling back to a flat capped image when it wasn't — either
     // because this page was never tiled, or the pyramid download failed and
     // cachePage() stitched/rendered a flat fallback instead.
+    // Builds one renderable session object from a cached (IndexedDB) session
+    // record — shared by initFromCache (the offline-fallback path) and
+    // paintCachedSessionsForInstantFeedback below (the online fast-paint
+    // path), so the two never quietly drift apart. Returns null for a
+    // session with no usable hlCanvas (mirrors initFromCache's own
+    // `continue` for that case).
+    async function cachedSessionToObject(cs, page) {
+      const hlCanvas = cs.hlBlob ? await blobToCanvas(cs.hlBlob, page.image.width, page.image.height) : null
+      if (!hlCanvas || hlCanvas.width === 0) return null
+      const penCanvas = cs.penBlob ? await blobToCanvas(cs.penBlob, page.image.width, page.image.height) : null
+
+      let countMarkers = []
+      try {
+        const parsed = cs.count_data
+        if (parsed?.markers) {
+          const sx = parsed.w ? page.image.width / parsed.w : 1, sy = parsed.h ? page.image.height / parsed.h : 1
+          countMarkers = parsed.markers.map(m => ({ ...m, x: m.x * sx, y: m.y * sy }))
+        }
+      } catch {}
+      let lfLines = []
+      try {
+        const parsed = cs.lf_data
+        if (parsed?.lines) {
+          const sx = parsed.w ? page.image.width / parsed.w : 1, sy = parsed.h ? page.image.height / parsed.h : 1
+          lfLines = parsed.lines.map(l => ({ ...l, points: l.points.map(pt => ({ ...pt, x: pt.x * sx, y: pt.y * sy })) }))
+        }
+      } catch {}
+      let textLabels = []
+      try {
+        const parsed = cs.text_data
+        if (parsed?.labels) {
+          const sx = parsed.w ? page.image.width / parsed.w : 1, sy = parsed.h ? page.image.height / parsed.h : 1
+          textLabels = parsed.labels.map(t => ({
+            ...t, minX: t.minX * sx, minY: t.minY * sy, maxX: t.maxX * sx, maxY: t.maxY * sy,
+            fontSize: (t.fontSize || 24) * ((sx + sy) / 2),
+          }))
+        }
+      } catch {}
+
+      return {
+        id: sessionCounter++,
+        name: cs.name || 'Session',
+        color: cs.color || '#facc15',
+        userName: cs.profiles?.full_name || 'User',
+        userColor: cs.profiles?.avatar_color || cs.color || '#facc15',
+        sf: parseFloat(cs.sf) || 0,
+        count: countMarkers.length || 0,
+        lf: parseFloat(cs.lf) || 0,
+        hlCanvas, penCanvas, countMarkers, lfLines, textLabels,
+        pageId: page.id,
+        pageName: page.name,
+        date: cs.work_date || getCurrentDate(),
+        time: cs.created_at ? new Date(cs.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+        crewSize: cs.crew_size ?? null,
+        hoursWorked: cs.hours_worked ?? null,
+        totalHours: cs.total_hours ?? null,
+        tagId: cs.tag_id ?? null,
+        // Cached as real bytes (see offlineCache.js) — converted to
+        // blob: URLs here rather than at download time so they aren't
+        // held open for the whole time the device stays offline/mid-paint.
+        photos: Array.isArray(cs.photoBlobs) ? cs.photoBlobs.map(b => URL.createObjectURL(b)) : [],
+        supabaseId: cs.id,
+      }
+    }
+
+    // Shows whatever's already cached locally for this page the instant the
+    // floor plan itself is ready, rather than leaving the sheet blank for
+    // however long the real fetch+decode below takes — the common case this
+    // targets is iOS discarding a backgrounded tab's memory and reloading it
+    // from scratch the moment someone switches back (the floor plan/tile
+    // pyramid is comparatively quick; decoding every session's full-size
+    // hl/pen canvas over the network is what actually took several seconds
+    // on a sheet with any real history). Purely cosmetic/best-effort: nothing
+    // here is awaited by the caller in a way that blocks it, any failure is
+    // swallowed, and loadSessionsFromSupabase() right after this always
+    // clears activePage.sessions before repopulating it with the
+    // authoritative set (including anything a teammate saved elsewhere while
+    // this device was backgrounded) — so a stale or missing cache just means
+    // this is a no-op, never wrong data left on screen.
+    async function paintCachedSessionsForInstantFeedback() {
+      try {
+        const cached = await getCachedPage(pageId)
+        if (!cached?.sessions?.length || !activePage?.image) return
+        for (const cs of cached.sessions) {
+          const session = await cachedSessionToObject(cs, activePage)
+          if (session) activePage.sessions.push(session)
+        }
+        if (activePage.sessions.length) {
+          invalidateSessions()
+          redrawAll(); renderSessions(); updateSF(); updateProgressBar()
+        }
+      } catch (e) {
+        console.warn('[Canvas] Cache pre-paint skipped (non-fatal):', e)
+      }
+    }
+
     async function initFromCache(cachedPage) {
       const uz = uploadZoneRef.current
       function uzShow(icon, title, sub) {
@@ -6697,62 +6793,8 @@ export default function Canvas() {
       }
 
       for (const cs of (cachedPage.sessions || [])) {
-        const hlCanvas = cs.hlBlob ? await blobToCanvas(cs.hlBlob, activePage.image.width, activePage.image.height) : null
-        if (!hlCanvas || hlCanvas.width === 0) continue
-        const penCanvas = cs.penBlob ? await blobToCanvas(cs.penBlob, activePage.image.width, activePage.image.height) : null
-
-        let countMarkers = []
-        try {
-          const parsed = cs.count_data
-          if (parsed?.markers) {
-            const sx = parsed.w ? activePage.image.width / parsed.w : 1, sy = parsed.h ? activePage.image.height / parsed.h : 1
-            countMarkers = parsed.markers.map(m => ({ ...m, x: m.x * sx, y: m.y * sy }))
-          }
-        } catch {}
-        let lfLines = []
-        try {
-          const parsed = cs.lf_data
-          if (parsed?.lines) {
-            const sx = parsed.w ? activePage.image.width / parsed.w : 1, sy = parsed.h ? activePage.image.height / parsed.h : 1
-            lfLines = parsed.lines.map(l => ({ ...l, points: l.points.map(pt => ({ ...pt, x: pt.x * sx, y: pt.y * sy })) }))
-          }
-        } catch {}
-        let textLabels = []
-        try {
-          const parsed = cs.text_data
-          if (parsed?.labels) {
-            const sx = parsed.w ? activePage.image.width / parsed.w : 1, sy = parsed.h ? activePage.image.height / parsed.h : 1
-            textLabels = parsed.labels.map(t => ({
-              ...t, minX: t.minX * sx, minY: t.minY * sy, maxX: t.maxX * sx, maxY: t.maxY * sy,
-              fontSize: (t.fontSize || 24) * ((sx + sy) / 2),
-            }))
-          }
-        } catch {}
-
-        activePage.sessions.push({
-          id: sessionCounter++,
-          name: cs.name || 'Session',
-          color: cs.color || '#facc15',
-          userName: cs.profiles?.full_name || 'User',
-          userColor: cs.profiles?.avatar_color || cs.color || '#facc15',
-          sf: parseFloat(cs.sf) || 0,
-          count: countMarkers.length || 0,
-          lf: parseFloat(cs.lf) || 0,
-          hlCanvas, penCanvas, countMarkers, lfLines, textLabels,
-          pageId: activePage.id,
-          pageName: activePage.name,
-          date: cs.work_date || getCurrentDate(),
-          time: cs.created_at ? new Date(cs.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
-          crewSize: cs.crew_size ?? null,
-          hoursWorked: cs.hours_worked ?? null,
-          totalHours: cs.total_hours ?? null,
-          tagId: cs.tag_id ?? null,
-          // Cached as real bytes (see offlineCache.js) — converted to
-          // blob: URLs here rather than at download time so they aren't
-          // held open for the whole time the device stays offline.
-          photos: Array.isArray(cs.photoBlobs) ? cs.photoBlobs.map(b => URL.createObjectURL(b)) : [],
-          supabaseId: cs.id,
-        })
+        const session = await cachedSessionToObject(cs, activePage)
+        if (session) activePage.sessions.push(session)
       }
 
       invalidateSessions()
@@ -7104,6 +7146,7 @@ export default function Canvas() {
       // so errors here never trigger the "Failed to load floor plan" overlay
       try {
         console.log('[Canvas] About to load sessions, activePage:', activePage?.id, 'image size:', activePage?.image?.width, 'x', activePage?.image?.height)
+        await paintCachedSessionsForInstantFeedback()
         await loadSessionsFromSupabase()
       } catch (err) {
         console.error('[Canvas] Session load error:', err, err?.stack)
