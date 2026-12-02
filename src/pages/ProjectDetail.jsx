@@ -1373,6 +1373,8 @@ export default function ProjectDetail() {
           onClose={() => setScopeSettingsTarget(null)}
           onSaved={patch => setScopes(ss => ss.map(s => s.id === scopeSettingsTarget.id ? { ...s, ...patch } : s))}
           onDelete={(profile?.role === 'admin' || profile?.role === 'pm') ? deleteScope : undefined}
+          canManageRates={profile?.role === 'admin' || profile?.role === 'pm'}
+          organizationId={job?.organization_id}
         />
       )}
     </Layout>

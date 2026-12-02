@@ -431,10 +431,17 @@ function PageSettingsModal({ page, onClose, onSaved, onMoved, onCopied }) {
   const [tagDropdownOpen, setTagDropdownOpen] = useState(false)
   const [creatingTag, setCreatingTag] = useState(false)
   const [tagsError, setTagsError] = useState('')
+  // tag_id -> { rate_per_day, rate_per_man_hour } — this scope's own
+  // override of a company-wide tag's rate (see Scope Settings' Production
+  // Rates section and supabase-migration-project-tag-rate-overrides.sql).
+  // Null fields on an override row fall back to the tag's own default.
+  const [rateOverrides, setRateOverrides] = useState({})
 
   useEffect(() => {
     if (!profile?.organization_id) return
-    supabase.from('tags').select('*').order('name')
+    // Company-wide tags (project_id null) plus any tag scoped specifically
+    // to THIS project — not another scope's own one-off tag in the same org.
+    supabase.from('tags').select('*').or(`project_id.is.null,project_id.eq.${page.project_id}`).order('name')
       .then(({ data, error: err }) => { if (!err) setAllTags(data || []) })
     supabase.from('page_tags').select('tag_id').eq('page_id', page.id)
       .then(({ data, error: err }) => {
@@ -443,16 +450,32 @@ function PageSettingsModal({ page, onClose, onSaved, onMoved, onCopied }) {
         setSelectedTagIds(ids)
         setInitialTagIds(ids)
       })
+    supabase.from('project_tag_rate_overrides').select('*').eq('project_id', page.project_id)
+      .then(({ data, error: err }) => {
+        if (err) return // Pre-migration DB — just means no overrides apply yet.
+        setRateOverrides(Object.fromEntries((data || []).map(r => [r.tag_id, r])))
+      })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile?.organization_id, page.id])
+
+  // The rate this SCOPE actually uses for a tag — its own override where
+  // one's set (and that field isn't null), the tag's company-wide default
+  // otherwise.
+  function effectiveRate(tag) {
+    const o = rateOverrides[tag.id]
+    return {
+      rate_per_day: o?.rate_per_day ?? tag.rate_per_day,
+      rate_per_man_hour: o?.rate_per_man_hour ?? tag.rate_per_man_hour,
+    }
+  }
 
   const uomLower = uom === 'each' ? 'each' : uom.toLowerCase()
   const selectedTags = selectedTagIds.map(id => allTags.find(t => t.id === id)).filter(Boolean)
   // A tag only drives the target if it actually has a rate for the unit
   // this SHEET is tracked in — a purely descriptive tag (no rate set) or
   // one whose rate is in a different unit is just a label here.
-  const rateTagsForUom = selectedTags.filter(t => t.uom === uomLower && (t.rate_per_day != null || t.rate_per_man_hour != null))
-  const activeRateTag = rateTagsForUom.length === 1 ? rateTagsForUom[0] : null
+  const rateTagsForUom = selectedTags.filter(t => t.uom === uomLower && (effectiveRate(t).rate_per_day != null || effectiveRate(t).rate_per_man_hour != null))
+  const activeRateTag = rateTagsForUom.length === 1 ? { ...rateTagsForUom[0], ...effectiveRate(rateTagsForUom[0]) } : null
   const tagRateConflict = rateTagsForUom.length > 1
 
   const matchingTags = allTags.filter(t =>
@@ -2274,6 +2297,8 @@ export default function ScopeDetail() {
           onClose={() => setShowScopeSettings(false)}
           onSaved={patch => setProject(p => ({ ...p, ...patch }))}
           onDelete={(profile?.role === 'admin' || profile?.role === 'pm') ? deleteScope : undefined}
+          canManageRates={profile?.role === 'admin' || profile?.role === 'pm'}
+          organizationId={profile?.organization_id}
         />
       )}
     </Layout>

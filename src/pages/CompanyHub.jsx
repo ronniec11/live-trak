@@ -354,7 +354,11 @@ function ProductionRatesCard({ orgId }) {
   async function load() {
     setLoading(true)
     setLoadError('')
-    const { data, error } = await supabase.from('tags').select('*').order('name')
+    // Excludes a tag scoped to just one project (see Scope Settings' own
+    // Production Rates section and supabase-migration-project-tag-rate-
+    // overrides.sql) — those are deliberately kept off this shared,
+    // company-wide list.
+    const { data, error } = await supabase.from('tags').select('*').is('project_id', null).order('name')
     if (error) setLoadError(error.message)
     else setRows((data || []).map(t => ({ ...t, _dirty: false, _saving: false, _error: '' })))
     setLoading(false)
