@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { isOtpRequiredForProfile, markDeviceTrusted, readOtpVerified, writeOtpVerified, clearOtpVerified } from '../lib/otpPolicy'
 
@@ -13,6 +13,13 @@ export function AuthProvider({ children }) {
   // Meaningless while there's no user; otpPending below is what actually
   // gates the app, and it already accounts for that.
   const [otpVerified, setOtpVerified] = useState(true)
+  // supabase-js re-validates the session and re-fires 'SIGNED_IN' every
+  // time the tab/window regains focus, not just on an actual fresh login
+  // (it's confirming the existing session is still good, not starting a
+  // new one) — tracked so the handler below can tell those apart from a
+  // real sign-in instead of re-running the full "just logged in" path for
+  // every single tab switch.
+  const signedInUserIdRef = useRef(null)
 
   async function fetchProfile(userId) {
     try {
@@ -103,14 +110,26 @@ export function AuthProvider({ children }) {
       // survives a refresh but not a real relaunch — see otpPolicy.js.
       setOtpVerified(readOtpVerified(u?.id))
       if (u) {
-        if (event === 'SIGNED_IN') {
+        // See signedInUserIdRef above — only the FIRST 'SIGNED_IN' for this
+        // user (a real login, or a page load restoring an existing
+        // session) gets the full "just signed in" treatment below. Every
+        // later 'SIGNED_IN' for that same already-known user is supabase-js
+        // reconfirming the session on tab/window focus, not a new login —
+        // without this check, ProtectedRoute's loading screen replaces the
+        // whole app (Canvas included) on every single tab switch, which is
+        // what looked like "the page reloads" even though nothing actually
+        // navigated or lost its data.
+        const isRealSignIn = event === 'SIGNED_IN' && signedInUserIdRef.current !== u.id
+        if (isRealSignIn) {
+          signedInUserIdRef.current = u.id
           // Keep `loading` true until profile actually resolves — both
           // ProtectedRoute and otpPending below need profile.role to decide
           // what to show, and clearing loading before fetchProfile resolves
           // would let a protected route render briefly before that's known.
-          // (Only done for SIGNED_IN, not every event — an ordinary
-          // background TOKEN_REFRESHED shouldn't flash the app into a
-          // loading state for an already-settled session.)
+          // (Only done for a real sign-in, not every event — an ordinary
+          // background TOKEN_REFRESHED, or a same-user SIGNED_IN refire on
+          // focus, shouldn't flash the app into a loading state for an
+          // already-settled session.)
           setLoading(true)
           fetchProfile(u.id).finally(() => setLoading(false))
           // Drives the Team page's Invited/Active status — auth.users itself
@@ -123,6 +142,7 @@ export function AuthProvider({ children }) {
           setLoading(false)
         }
       } else {
+        signedInUserIdRef.current = null
         setProfile(null)
         setLoading(false)
       }
