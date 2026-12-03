@@ -9,6 +9,7 @@ import WeatherWidget, { useJobLocation } from '../components/WeatherWidget'
 import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
 import { generatePdfTiles, generateRasterTiles, deleteTiles } from '../lib/tileGenerator'
+import { duplicateScope } from '../lib/duplicateScope'
 import { getCachedProject } from '../lib/offlineCache'
 import { resolveStorageUrl, storagePathFrom } from '../lib/storageUrls'
 import { INTEGRATIONS } from '../lib/integrations'
@@ -1502,6 +1503,14 @@ export default function ScopeDetail() {
     navigate(project?.job_id ? `/projects/${project.job_id}` : '/scopes')
   }
 
+  // Jumps straight into the new scope once it's ready — matches "duplicate
+  // it, name it, then open it to see the drawings already in there" rather
+  // than staying on the scope it was copied from.
+  async function duplicateScopeAndOpen(scope, newName, onProgress) {
+    const newScope = await duplicateScope(scope, newName, onProgress)
+    navigate(`/scopes/${newScope.id}`)
+  }
+
   async function loadTodaySessions(pgs) {
     if (!pgs?.length) return
     const { data: sessions, error } = await supabase
@@ -2297,6 +2306,7 @@ export default function ScopeDetail() {
           onClose={() => setShowScopeSettings(false)}
           onSaved={patch => setProject(p => ({ ...p, ...patch }))}
           onDelete={(profile?.role === 'admin' || profile?.role === 'pm') ? deleteScope : undefined}
+          onDuplicate={(profile?.role === 'admin' || profile?.role === 'pm') ? duplicateScopeAndOpen : undefined}
           canManageRates={profile?.role === 'admin' || profile?.role === 'pm'}
           organizationId={profile?.organization_id}
         />

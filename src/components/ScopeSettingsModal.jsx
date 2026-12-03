@@ -24,7 +24,7 @@ const STATUS_OPTIONS = ['active', 'completed', 'on hold']
 // Info" is the one place that field is actually meant to be a distinct
 // subtitle from the name (shown below it when set); this modal only ever
 // edits `name`, matching how ScopeDetail.jsx's settings always worked.
-export default function ScopeSettingsModal({ scope, canEditCost = true, canManageRates = false, organizationId, onClose, onSaved, onDelete }) {
+export default function ScopeSettingsModal({ scope, canEditCost = true, canManageRates = false, organizationId, onClose, onSaved, onDelete, onDuplicate }) {
   const [name, setName] = useState(scope.name || '')
   const [status, setStatus] = useState(scope.status || 'active')
   const [cost, setCost] = useState(scope.cost ?? '')
@@ -36,6 +36,28 @@ export default function ScopeSettingsModal({ scope, canEditCost = true, canManag
   // show stale error state from the other.
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
+
+  // ── Duplicate ────────────────────────────────────────────────────────
+  const [duplicateOpen, setDuplicateOpen] = useState(false)
+  const [duplicateName, setDuplicateName] = useState(`${scope.name} (Copy)`)
+  const [duplicating, setDuplicating] = useState(false)
+  const [duplicateProgress, setDuplicateProgress] = useState('')
+  const [duplicateError, setDuplicateError] = useState('')
+
+  async function handleDuplicate() {
+    const trimmed = duplicateName.trim()
+    if (!trimmed) return
+    setDuplicating(true)
+    setDuplicateError('')
+    try {
+      await onDuplicate(scope, trimmed, setDuplicateProgress)
+      onClose()
+    } catch (err) {
+      setDuplicateError(err.message || 'Failed to duplicate scope.')
+      setDuplicating(false)
+      setDuplicateProgress('')
+    }
+  }
 
   // ── Production Rates ──────────────────────────────────────────────────
   // See supabase-migration-project-tag-rate-overrides.sql. Two kinds of
@@ -345,6 +367,37 @@ export default function ScopeSettingsModal({ scope, canEditCost = true, canManag
                     </div>
                   ))}
                   {rateRows.length === 0 && <p className="text-sm text-muted">No tags yet — add one above or in Company Hub.</p>}
+                </div>
+              )}
+            </div>
+          )}
+
+          {onDuplicate && (
+            <div className="mt-5 pt-5 border-t border-border">
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-white mb-1">Duplicate Scope</h3>
+              <p className="text-xs text-muted mb-3">
+                Copies this scope's sheets (floor plans, calibration, tags), team, and production rates to a new scope — never the markup/sessions already logged. Good for a second pass on the same drawings.
+              </p>
+              {!duplicateOpen ? (
+                <button type="button" onClick={() => setDuplicateOpen(true)} className="btn-secondary w-full text-sm">
+                  Duplicate Scope
+                </button>
+              ) : (
+                <div className="space-y-2">
+                  <input
+                    className="input" value={duplicateName} onChange={e => setDuplicateName(e.target.value)}
+                    placeholder="New scope name" disabled={duplicating}
+                  />
+                  {duplicating && <p className="text-xs text-muted">{duplicateProgress || 'Working…'}</p>}
+                  {duplicateError && (
+                    <div className="bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2 text-red-600 dark:text-red-400 text-sm">{duplicateError}</div>
+                  )}
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setDuplicateOpen(false)} disabled={duplicating} className="btn-secondary flex-1 text-sm">Cancel</button>
+                    <button type="button" onClick={handleDuplicate} disabled={duplicating || !duplicateName.trim()} className="btn-primary flex-1 text-sm">
+                      {duplicating ? 'Duplicating...' : 'Duplicate'}
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

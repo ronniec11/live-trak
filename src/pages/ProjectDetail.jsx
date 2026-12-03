@@ -14,6 +14,7 @@ import { getCachedJobDetail } from '../lib/offlineCache'
 import { limitError } from '../lib/planLimits'
 import { storagePathFrom } from '../lib/storageUrls'
 import { deleteTiles } from '../lib/tileGenerator'
+import { duplicateScope } from '../lib/duplicateScope'
 
 const STATUS_OPTIONS = ['active', 'completed', 'on hold']
 
@@ -998,6 +999,14 @@ export default function ProjectDetail() {
     setScopes(ss => ss.filter(s => s.id !== scope.id))
   }
 
+  // Jumps straight into the new scope once it's ready — matches "duplicate
+  // it, name it, then open it to see the drawings already in there" rather
+  // than landing back on a Scopes list the admin has to re-find it in.
+  async function duplicateScopeAndOpen(scope, newName, onProgress) {
+    const newScope = await duplicateScope(scope, newName, onProgress)
+    navigate(`/scopes/${newScope.id}`)
+  }
+
   // jobs is a newer table than projects and was confirmed to have at
   // least one missing/broken RLS policy already (see JobSettingsModal) —
   // .select().single() here for the same reason: surface a blocked update
@@ -1373,6 +1382,7 @@ export default function ProjectDetail() {
           onClose={() => setScopeSettingsTarget(null)}
           onSaved={patch => setScopes(ss => ss.map(s => s.id === scopeSettingsTarget.id ? { ...s, ...patch } : s))}
           onDelete={(profile?.role === 'admin' || profile?.role === 'pm') ? deleteScope : undefined}
+          onDuplicate={(profile?.role === 'admin' || profile?.role === 'pm') ? duplicateScopeAndOpen : undefined}
           canManageRates={profile?.role === 'admin' || profile?.role === 'pm'}
           organizationId={job?.organization_id}
         />
