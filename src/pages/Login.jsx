@@ -4,6 +4,17 @@ import { useAuth } from '../contexts/AuthContext'
 import { supabase } from '../lib/supabase'
 import { isNativeApp } from '../lib/platform'
 
+// A real backend failure (e.g. the auth endpoint itself timing out with a
+// 504, seen in practice during a Supabase outage) doesn't always come back
+// as a normal Error with a string .message — supabase-js can hand back
+// something whose .message is itself a non-string value. Blindly doing
+// `err.message || fallback` then renders that straight into JSX, which
+// showed as a bare, unreadable "{}" instead of any real text. This always
+// returns an actual string, falling back for anything else.
+function errorMessage(err, fallback) {
+  return typeof err?.message === 'string' && err.message ? err.message : fallback
+}
+
 // EMAIL OTP SECOND FACTOR — depends on dashboard-only Supabase config this
 // file can't set:
 //   - Authentication -> Providers -> Email -> "Enable email provider" is
@@ -106,7 +117,7 @@ function OtpStep({ email, onVerified, onUseDifferentAccount }) {
       if (err) throw err
       setCooldown(OTP_RESEND_COOLDOWN)
     } catch (err) {
-      setError(err.message || 'Could not send a verification code — try again.')
+      setError(errorMessage(err, 'Could not send a verification code — try again.'))
     } finally {
       setSending(false)
     }
@@ -137,7 +148,7 @@ function OtpStep({ email, onVerified, onUseDifferentAccount }) {
       if (err) throw err
       onVerified()
     } catch (err) {
-      setError(err.message || 'Invalid or expired code')
+      setError(errorMessage(err, 'Invalid or expired code'))
     } finally {
       setVerifying(false)
     }
@@ -277,7 +288,7 @@ export default function Login() {
       // otpPending settle, since this component needs to stay put and
       // render the OTP step below instead when one's required.
     } catch (err) {
-      setError(err.message || 'Invalid email or password')
+      setError(errorMessage(err, 'Invalid email or password'))
     } finally {
       setLoading(false)
     }
@@ -307,7 +318,7 @@ export default function Login() {
       if (err) throw err
       setSignupSent(true)
     } catch (err) {
-      setError(err.message)
+      setError(errorMessage(err, 'Could not create your account — try again.'))
     } finally {
       setLoading(false)
     }
@@ -327,7 +338,7 @@ export default function Login() {
       if (err) throw err
       setResetSent(true)
     } catch (err) {
-      setError(err.message)
+      setError(errorMessage(err, 'Could not send the reset email — try again.'))
     } finally {
       setLoading(false)
     }
