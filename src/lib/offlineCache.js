@@ -530,8 +530,10 @@ export async function getCachedJobDetail(jobId) {
 
 // Same idea for the Projects list page — rebuilds each job card's active-
 // scope count and overall progress from cached scopes instead of Supabase.
-// Matches loadProjects()'s own (uom-blind) overallPctByJob math: it sums
-// raw sf across every session regardless of a scope's uom.
+// Matches loadProjects()'s own methodology: each page's own unit/target
+// (not a scope-level SF-only column), per-unit percentage averaged across
+// units — same reasoning as getCachedJobDetail/ProjectDetail.jsx's
+// jobOverallPct, just rolled up across every job's every scope at once.
 export async function getCachedJobsList() {
   const jobs = await listCachedJobs()
   const allScopes = await listCachedProjects()
@@ -545,16 +547,24 @@ export async function getCachedJobsList() {
     scopeIdsByJob[job.id] = scopes.map(s => s.id)
     activeScopesByJob[job.id] = scopes.filter(s => s.status === 'active').length
 
-    let totalSF = 0
-    let targetSF = 0
+    const groupByUnit = {} // unit -> { target, value }
     for (const scope of scopes) {
-      targetSF += parseFloat(scope.total_sf_target) || 0
       for (const pg of (scope.pages || [])) {
         const cachedPage = await getCachedPage(pg.id)
-        for (const s of (cachedPage?.sessions || [])) totalSF += parseFloat(s.sf) || 0
+        const u = cachedPage?.unit_of_measure || 'SF'
+        if (!groupByUnit[u]) groupByUnit[u] = { target: 0, value: 0 }
+        groupByUnit[u].target += cachedPage?.total_target || 0
+        for (const s of (cachedPage?.sessions || [])) {
+          groupByUnit[u].value += u === 'LF' ? (parseFloat(s.lf) || 0)
+            : u === 'each' ? countItemsFor(s.count_data)
+            : (parseFloat(s.sf) || 0)
+        }
       }
     }
-    overallPctByJob[job.id] = targetSF > 0 ? Math.min(100, Math.round((totalSF / targetSF) * 100)) : null
+    const withTarget = Object.values(groupByUnit).filter(g => g.target > 0)
+    overallPctByJob[job.id] = withTarget.length > 0
+      ? Math.round(withTarget.reduce((sum, g) => sum + Math.min(100, Math.round((g.value / g.target) * 100)), 0) / withTarget.length)
+      : null
   }
 
   return { jobs, activeScopesByJob, overallPctByJob, scopeIdsByJob }

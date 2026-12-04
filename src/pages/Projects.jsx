@@ -9,6 +9,14 @@ import { limitError } from '../lib/planLimits'
 
 const STATUS_OPTIONS = ['active', 'completed', 'on hold']
 
+// Same shape-handling as ProjectDetail.jsx/Reports.jsx's countItemsFor —
+// count_data is a bare array of markers on older sessions, or
+// {markers, w, h} on newer ones.
+function countItemsFor(countData) {
+  if (Array.isArray(countData)) return countData.length
+  return countData?.markers?.length ?? 0
+}
+
 function badgeClass(status) {
   if (status === 'active') return 'badge-active'
   if (status === 'completed') return 'badge-completed'
@@ -464,22 +472,21 @@ export default function Projects() {
         return
       }
 
-      // Scopes (projects) under these jobs — active count, per-job scope
-      // ids (for the download-offline button), and each job's total SF
-      // target (the denominator for Overall Progress below).
+      // Scopes (projects) under these jobs — active count and per-job scope
+      // ids (for the download-offline button). Overall Progress itself is
+      // computed from each PAGE's own unit/target below, not a scope-level
+      // column — see the comment on pageUnitValue.
       const { data: scopes } = await supabase
         .from('projects')
-        .select('id, job_id, status, total_sf_target')
+        .select('id, job_id, status')
         .in('job_id', jobIds)
 
       const activeMap = {}
-      const targetMap = {}
       const scopeIdMap = {}
       const scopeToJob = {}
       ;(scopes || []).forEach(s => {
         scopeToJob[s.id] = s.job_id
         if (s.status === 'active') activeMap[s.job_id] = (activeMap[s.job_id] || 0) + 1
-        targetMap[s.job_id] = (targetMap[s.job_id] || 0) + (parseFloat(s.total_sf_target) || 0)
         if (!scopeIdMap[s.job_id]) scopeIdMap[s.job_id] = []
         scopeIdMap[s.job_id].push(s.id)
       })
@@ -489,35 +496,62 @@ export default function Projects() {
       const scopeIds = Object.keys(scopeToJob)
       if (scopeIds.length === 0) { setOverallPctByJob({}); return }
 
+      // A scope's pages can each track a different unit (Sheet Settings) —
+      // same reasoning and methodology as ProjectDetail.jsx's own Overall
+      // Job Progress, rolled up here across every job's every scope at
+      // once instead of one job at a time. Using projects.total_sf_target
+      // (a single SF-only column) used to leave this blank for any job
+      // whose scopes track LF or Each instead.
       const { data: pages } = await supabase
         .from('pages')
-        .select('id, project_id')
+        .select('id, project_id, unit_of_measure, total_target')
         .in('project_id', scopeIds)
 
       const pageToJob = {}
-      ;(pages || []).forEach(pg => { pageToJob[pg.id] = scopeToJob[pg.project_id] })
+      const pageUnitById = {}
+      const groupByJob = {} // jobId -> unit -> { target, value }
+      ;(pages || []).forEach(pg => {
+        const jobId = scopeToJob[pg.project_id]
+        pageToJob[pg.id] = jobId
+        const u = pg.unit_of_measure || 'SF'
+        pageUnitById[pg.id] = u
+        if (!groupByJob[jobId]) groupByJob[jobId] = {}
+        if (!groupByJob[jobId][u]) groupByJob[jobId][u] = { target: 0, value: 0 }
+        groupByJob[jobId][u].target += pg.total_target || 0
+      })
       const pageIds = Object.keys(pageToJob)
       if (pageIds.length === 0) { setOverallPctByJob({}); return }
 
       const { data: sessions } = await supabase
         .from('sessions')
-        .select('page_id, sf')
+        .select('page_id, sf, lf, count_data')
         .in('page_id', pageIds)
 
-      const sfMap = {}
+      const pageUnitValue = (s, uom) => uom === 'LF' ? (parseFloat(s.lf) || 0)
+        : uom === 'each' ? countItemsFor(s.count_data)
+        : (parseFloat(s.sf) || 0)
       ;(sessions || []).forEach(sess => {
         const jobId = pageToJob[sess.page_id]
-        if (!jobId) return
-        sfMap[jobId] = (sfMap[jobId] || 0) + (parseFloat(sess.sf) || 0)
+        const u = pageUnitById[sess.page_id]
+        const g = groupByJob[jobId]?.[u]
+        if (!g) return
+        g.value += pageUnitValue(sess, u)
       })
 
-      // null (rendered as "—") rather than 0% whenever no target's been set
-      // yet — 0% reads as "nothing done," which isn't the same claim as
-      // "there's nothing to measure against."
+      // Per-unit percentage first (SF/LF/Each each measured against their
+      // own target), then averaged — same as ProjectDetail.jsx's
+      // jobOverallPct — rather than summing raw SF/LF/Each values together,
+      // which would conflate unrelated units into one meaningless number.
+      // null (rendered as "—") only when NO unit on this job has a target
+      // set yet — 0% reads as "nothing done," which isn't the same claim
+      // as "there's nothing to measure against."
       const pctMap = {}
       jobIds.forEach(jobId => {
-        const target = targetMap[jobId] || 0
-        pctMap[jobId] = target > 0 ? Math.min(100, Math.round(((sfMap[jobId] || 0) / target) * 100)) : null
+        const units = Object.values(groupByJob[jobId] || {})
+        const withTarget = units.filter(g => g.target > 0)
+        pctMap[jobId] = withTarget.length > 0
+          ? Math.round(withTarget.reduce((sum, g) => sum + Math.min(100, Math.round((g.value / g.target) * 100)), 0) / withTarget.length)
+          : null
       })
       setOverallPctByJob(pctMap)
     } catch (err) {
