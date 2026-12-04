@@ -322,7 +322,7 @@ function ProjectCard({ job, activeScopeCount, overallPct, scopeIds, onClick, can
         </div>
         <div className="bg-surface-2 rounded-lg p-2.5">
           <p className="text-xs text-muted mb-0.5">Overall Progress</p>
-          <p className="text-sm font-semibold text-gray-800 dark:text-gray-200">{overallPct != null ? `${overallPct}%` : '—'}</p>
+          <p className="text-sm font-semibold text-blue-600 dark:text-blue-400">{overallPct != null ? `${overallPct}%` : '—'}</p>
         </div>
       </div>
     </div>
