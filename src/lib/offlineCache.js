@@ -98,23 +98,51 @@ export async function stitchTilesToImage(tileMeta) {
   const stitched = document.createElement('canvas')
   stitched.width = dims.w; stitched.height = dims.h
   const sctx = stitched.getContext('2d')
+  // A canvas starts fully transparent, not white — toBlob('image/png')
+  // below keeps that fine, but this same stitched image later gets
+  // flattened to JPEG for the Sheet Report snapshot (no alpha channel),
+  // which renders any still-transparent pixel as solid BLACK. A tile that
+  // genuinely fails to load (see the retry loop below) used to leave
+  // exactly that: a black square where a floor plan tile should be. Filling
+  // white first means a failed tile is merely a blank gap blending into the
+  // sheet's own white background, not a jarring black hole.
+  sctx.fillStyle = '#ffffff'
+  sctx.fillRect(0, 0, dims.w, dims.h)
 
   const cols = Math.ceil(dims.w / tileSize)
   const rows = Math.ceil(dims.h / tileSize)
   const jobs = []
   for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      jobs.push((async () => {
+    for (let col = 0; col < cols; col++) jobs.push({ col, row })
+  }
+
+  // One retry before giving up on a tile — unbounded Promise.all over
+  // every tile at once (a large sheet's level can run into the hundreds)
+  // used to fire them all simultaneously, which is exactly the kind of
+  // burst a browser's per-host connection limit or a brief Storage hiccup
+  // turns into a handful of real failures; a small worker pool (same
+  // CONCURRENCY shape as downloadTilePyramid below) is gentler and a
+  // single retry recovers most of those transient ones outright.
+  const CONCURRENCY = 8
+  let nextIdx = 0
+  async function worker() {
+    while (nextIdx < jobs.length) {
+      const { col, row } = jobs[nextIdx++]
+      const tileUrl = `${baseUrl}/${level}/${col}_${row}.${format}`
+      try {
+        let img
         try {
-          const img = await loadImage(`${baseUrl}/${level}/${col}_${row}.${format}`)
-          sctx.drawImage(img, col * tileSize, row * tileSize)
-        } catch (e) {
-          console.warn('[offlineCache] Tile failed, leaving blank:', level, col, row, e)
+          img = await loadImage(tileUrl)
+        } catch {
+          img = await loadImage(tileUrl) // one retry
         }
-      })())
+        sctx.drawImage(img, col * tileSize, row * tileSize)
+      } catch (e) {
+        console.warn('[offlineCache] Tile failed twice, leaving blank:', level, col, row, e)
+      }
     }
   }
-  await Promise.all(jobs)
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker))
 
   // The chosen level can come in larger than the cap (that's the point —
   // see above) — downscale to it exactly, sharper than either an
